@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 from dataclasses import dataclass
+import hashlib
 from http import HTTPStatus
 from typing import Any, Self
 from xml.etree.ElementTree import ParseError
+import zlib
 
 from aiohttp import ClientError, ClientSession, ServerDisconnectedError
 from aiohttp.hdrs import METH_GET, METH_POST
@@ -20,6 +22,8 @@ from aiosunshine.exceptions import (
     SunshineError,
 )
 from aiosunshine.models import (
+    App,
+    AppsResponse,
     PairedClient,
     PairedClientsResponse,
     ServerInfo,
@@ -52,10 +56,10 @@ class SunshineClient:
         """Return the base URL of the Web UI."""
         return URL.build(scheme="https", host=self.host, port=self.web_ui_port)
 
-    async def _request(
+    async def _raw_request(
         self, method: str, url: URL, json: dict[str, Any] | None = None
-    ) -> str:
-        """Handle a request to Sunshine."""
+    ) -> tuple[int, bytes]:
+        """Handle a request to Sunshine and return the status and the raw body."""
         if self.session is None:
             self.session = ClientSession()
             self._close_session = True
@@ -76,7 +80,7 @@ class SunshineClient:
                     allow_redirects=False,
                     ssl=False,
                 )
-                body = await response.text()
+                body = await response.read()
         except TimeoutError as err:
             msg = f"Timeout occurred while connecting to {url}"
             raise SunshineConnectionError(msg) from err
@@ -91,10 +95,18 @@ class SunshineClient:
         ):
             msg = f"Authentication failed for {url} (status {response.status})"
             raise SunshineAuthenticationError(msg)
-        if response.status >= HTTPStatus.BAD_REQUEST:
-            msg = f"Unexpected status {response.status} from {url}: {body}"
-            raise SunshineError(msg)
 
+        return response.status, body
+
+    async def _request(
+        self, method: str, url: URL, json: dict[str, Any] | None = None
+    ) -> str:
+        """Handle a request to Sunshine."""
+        status, raw_body = await self._raw_request(method, url, json)
+        body = raw_body.decode()
+        if status >= HTTPStatus.BAD_REQUEST:
+            msg = f"Unexpected status {status} from {url}: {body}"
+            raise SunshineError(msg)
         return body
 
     async def _web_request(
@@ -151,6 +163,42 @@ class SunshineClient:
             msg = f"Sunshine did not update client {uuid}"
             raise SunshineError(msg)
 
+    async def get_apps(self) -> list[App]:
+        """Return the apps with the IDs that Sunshine reports in currentgame.
+
+        Sunshine does not send the app IDs, so this method computes them the
+        same way Sunshine does. Known limits:
+        - Sunshine expands environment variables in the name and the image
+          path. This method uses the values from apps.json as they are.
+        - When Sunshine cannot read a cover image, the exact ID is unknown.
+          This method leaves out that app.
+        """
+        body = await self._web_request(METH_GET, "api/apps")
+        apps: list[App] = []
+        ids: set[int] = set()
+        for index, config in enumerate(AppsResponse.from_json(body).apps):
+            to_hash = config.name
+            if config.image_path:
+                url = self.web_ui_url.joinpath(f"api/covers/{index}")
+                status, cover = await self._raw_request(METH_GET, url)
+                # 400 means that Sunshine could not read the file. Sunshine then
+                # hashes data that the client cannot get, so the ID is unknown.
+                if status == HTTPStatus.BAD_REQUEST:
+                    continue
+                # 404 means that the app uses the default image.
+                if status != HTTPStatus.NOT_FOUND:
+                    if status >= HTTPStatus.BAD_REQUEST:
+                        msg = f"Unexpected status {status} from {url}"
+                        raise SunshineError(msg)
+                    to_hash += hashlib.sha256(cover).hexdigest()
+            # Sunshine adds the index only when an earlier app has the same ID.
+            app_id = _app_id(to_hash)
+            if app_id in ids:
+                app_id = _app_id(f"{to_hash}{index}")
+            ids.add(app_id)
+            apps.append(App(name=config.name, id=app_id))
+        return apps
+
     async def close_app(self) -> None:
         """Close the app that is streaming."""
         await self._web_request(METH_POST, "api/apps/close")
@@ -188,3 +236,15 @@ class SunshineClient:
 
         """
         await self.close()
+
+
+def _app_id(to_hash: str) -> int:
+    """Return the app ID that Sunshine computes from the hash input."""
+    value = zlib.crc32(to_hash.encode())
+    if value >= 2**31:
+        value -= 2**32
+    # Sunshine calls abs() on the CRC32 cast to int32_t. abs(INT32_MIN) overflows
+    # and returns INT32_MIN on two's complement platforms, so keep -2**31.
+    if value == -(2**31):
+        return value
+    return abs(value)

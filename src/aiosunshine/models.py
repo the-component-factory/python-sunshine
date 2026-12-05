@@ -33,6 +33,32 @@ class SystemInfo(DataClassORJSONMixin):
 
 
 @dataclass(frozen=True)
+class App:
+    """An app that Sunshine can stream."""
+
+    name: str
+    # The ID that /serverinfo reports in currentgame while the app runs.
+    id: int
+
+
+@dataclass(frozen=True)
+class AppConfig(DataClassORJSONMixin):
+    """An app entry of apps.json."""
+
+    name: str
+    image_path: str | None = field(
+        default=None, metadata=field_options(alias="image-path")
+    )
+
+
+@dataclass(frozen=True)
+class AppsResponse(DataClassORJSONMixin):
+    """Response of the /api/apps endpoint."""
+
+    apps: list[AppConfig] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class PairedClient(DataClassORJSONMixin):
     """A Moonlight client that is paired with Sunshine."""
 

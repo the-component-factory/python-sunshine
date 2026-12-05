@@ -10,6 +10,7 @@ from aiointercept import aiointercept
 import pytest
 
 from aiosunshine import (
+    App,
     SunshineAuthenticationError,
     SunshineClient,
     SunshineConnectionError,
@@ -75,6 +76,39 @@ async def test_get_system_info(
         METH_GET,
         headers=HEADERS | {"Authorization": "Basic dXNlcjpwYXNz"},
     )
+
+
+async def test_get_apps(responses: aiointercept, client: SunshineClient) -> None:
+    """Test that the app IDs match the IDs that Sunshine computes."""
+    responses.get(f"{WEB_UI_URL}/api/apps", body=load_fixture("apps.json"))
+    # Sunshine sends 404 for apps that use the default image.
+    responses.get(f"{WEB_UI_URL}/api/covers/0", status=404)
+    responses.get(f"{WEB_UI_URL}/api/covers/1", body=b"\x89PNG\r\n\x1a\nfake")
+    responses.get(f"{WEB_UI_URL}/api/covers/2", status=404)
+    responses.get(f"{WEB_UI_URL}/api/covers/3", status=404)
+    # Sunshine sends 400 when it cannot read the cover file.
+    responses.get(f"{WEB_UI_URL}/api/covers/4", status=400)
+    assert await client.get_apps() == [
+        # The CRC32 of the name.
+        App(name="Desktop", id=958645192),
+        # The CRC32 of the name plus the SHA-256 hex digest of the cover.
+        App(name="Steam Big Picture", id=1017649814),
+        # The ID of "Desktop" is taken, so Sunshine adds the index to the hash input.
+        App(name="Desktop", id=840030895),
+        App(name="Moonlight", id=573029157),
+        # The CRC32 of this name is 0x80000000. abs(INT32_MIN) stays negative.
+        App(name="App 287 DnAK", id=-2147483648),
+    ]
+
+
+async def test_get_apps_cover_error(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that an unexpected cover status raises a Sunshine error."""
+    responses.get(f"{WEB_UI_URL}/api/apps", body=load_fixture("apps.json"))
+    responses.get(f"{WEB_UI_URL}/api/covers/0", status=500)
+    with pytest.raises(SunshineError):
+        await client.get_apps()
 
 
 async def test_close_app(responses: aiointercept, client: SunshineClient) -> None:
