@@ -269,6 +269,13 @@ async def test_pair_client(
     ]
     assert host.queries[-1]["phrase"] == "pairchallenge"
     assert not responses.requests.get((METH_DELETE, URL(f"{WEB_UI_URL}/api/pin")))
+    # Paired requests use the new identity and the HTTPS port from pairing,
+    # so they do not request /serverinfo again.
+    responses.get(
+        f"{HTTPS_URL}/applist?uniqueid={client_identity.unique_id}",
+        body=load_fixture("applist.xml"),
+    )
+    assert await client.get_app_list()
 
 
 async def test_pair_client_custom_name(

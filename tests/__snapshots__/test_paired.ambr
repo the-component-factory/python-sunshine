@@ -1,0 +1,26 @@
+# serializer version: 1
+# name: test_get_app_list
+  list([
+    dict({
+      'hdr_supported': True,
+      'id': 881448767,
+      'title': 'Desktop',
+    }),
+    dict({
+      'hdr_supported': False,
+      'id': 1093255277,
+      'title': 'Steam Big Picture',
+    }),
+  ])
+# ---
+# name: test_get_paired_server_info
+  dict({
+    'current_app_id': 0,
+    'hostname': 'gaming-pc',
+    'https_port': 47984,
+    'is_sunshine': True,
+    'mac_address': 'a8:a1:59:12:34:56',
+    'paired': True,
+    'unique_id': '0123456789ABCDEF',
+  })
+# ---

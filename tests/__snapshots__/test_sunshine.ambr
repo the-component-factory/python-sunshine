@@ -77,6 +77,8 @@
     'hostname': 'gaming-pc',
     'https_port': 47984,
     'is_sunshine': True,
+    'mac_address': None,
+    'paired': False,
     'unique_id': '0123456789ABCDEF',
   })
 # ---
@@ -89,6 +91,8 @@
     'hostname': 'old-pc',
     'https_port': 47984,
     'is_sunshine': False,
+    'mac_address': None,
+    'paired': False,
     'unique_id': '0123456789ABCDEF',
   })
 # ---
@@ -101,6 +105,8 @@
     'hostname': 'gaming-pc',
     'https_port': 47984,
     'is_sunshine': True,
+    'mac_address': None,
+    'paired': False,
     'unique_id': '0123456789ABCDEF',
   })
 # ---

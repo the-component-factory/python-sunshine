@@ -48,3 +48,27 @@ class SunshinePairingTimeoutError(SunshinePairingError):
 
 class SunshinePairingUnsupportedError(SunshineError):
     """The Sunshine version is too old to pair a client without a person."""
+
+
+class SunshineClientNotAuthorizedError(SunshineError):
+    """Sunshine rejected the client certificate.
+
+    The client is not paired, or the user turned off its access. The client
+    list of the Web UI tells the two cases apart.
+    """
+
+
+class SunshineCertificateMismatchError(SunshineError):
+    """The HTTPS server does not use the certificate from pairing.
+
+    Sunshine makes a new certificate when its certificate files are deleted.
+    Pair again to trust the new certificate.
+    """
+
+
+class SunshineLaunchError(SunshineError):
+    """Sunshine did not launch the app."""
+
+
+class SunshineAppRunningError(SunshineLaunchError):
+    """Sunshine did not launch the app, because an app already runs."""

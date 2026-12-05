@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 from http import HTTPStatus
 from pathlib import Path
@@ -39,9 +39,13 @@ from aiosunshine._pairing import (
 )
 from aiosunshine.exceptions import (
     SunshineAppChangedError,
+    SunshineAppRunningError,
     SunshineAuthenticationError,
+    SunshineCertificateMismatchError,
+    SunshineClientNotAuthorizedError,
     SunshineConnectionError,
     SunshineError,
+    SunshineLaunchError,
     SunshinePairingError,
     SunshinePairingInProgressError,
     SunshinePairingNotGenuineError,
@@ -52,6 +56,7 @@ from aiosunshine.models import (
     App,
     AppsResponse,
     ClientIdentity,
+    GameStreamApp,
     PairedClient,
     PairedClientsResponse,
     PairingResult,
@@ -79,6 +84,13 @@ MIN_PAIRING_VERSION = (2026, 914, 233613)
 
 PENDING_PAIRING_POLL_INTERVAL = 0.25
 
+# Sunshine changes the display to this mode only when the user turns on
+# display configuration. sops=0 keeps the resolution of the display.
+LAUNCH_MODE = "1920x1080x60"
+
+# Sunshine sends this MAC address when it does not know the real address.
+UNKNOWN_MAC_ADDRESS = "00:00:00:00:00:00"
+
 _PAIRING_STATUS_ERRORS: dict[str, type[SunshinePairingError]] = {
     "408": SunshinePairingTimeoutError,
     "409": SunshinePairingInProgressError,
@@ -105,6 +117,10 @@ class SunshineClient:
     # requests open, so the request timeout is too short.
     pairing_timeout: float = 30
     _close_session: bool = False
+    _identity: ClientIdentity | None = field(default=None, init=False, repr=False)
+    _server_certificate_pem: str | None = field(default=None, init=False, repr=False)
+    _ssl_context: ssl.SSLContext | None = field(default=None, init=False, repr=False)
+    _https_port: int | None = field(default=None, init=False, repr=False)
 
     @property
     def web_ui_url(self) -> URL:
@@ -210,13 +226,19 @@ class SunshineClient:
         except ParseError as err:
             msg = f"Invalid XML response from {url}"
             raise SunshineError(msg) from err
+        return self._server_info(root)
 
+    def _server_info(self, root: Element) -> ServerInfo:
+        """Return the server info in a /serverinfo response."""
+        mac_address = root.findtext("mac", UNKNOWN_MAC_ADDRESS)
         return ServerInfo(
             unique_id=root.findtext("uniqueid", ""),
             hostname=root.findtext("hostname", self.host),
             current_app_id=int(root.findtext("currentgame", "0")),
             https_port=int(root.findtext("HttpsPort", str(self.gamestream_port - 5))),
             is_sunshine=root.findtext("state", "").startswith("SUNSHINE_SERVER_"),
+            mac_address=None if mac_address == UNKNOWN_MAC_ADDRESS else mac_address,
+            paired=root.findtext("PairStatus") == "1",
         )
 
     async def get_system_info(self) -> SystemInfo:
@@ -386,6 +408,8 @@ class SunshineClient:
             ),
             None,
         )
+        self.set_identity(identity, server_certificate_pem)
+        self._https_port = server_info.https_port
         return PairingResult(server_certificate_pem, client_uuid)
 
     async def _run_pairing(
@@ -595,6 +619,114 @@ class SunshineClient:
         if waits_for_pin and pairing_id is not None:
             with suppress(SunshineError):
                 await self.cancel_pairing(pairing_id)
+
+    def set_identity(
+        self, identity: ClientIdentity, server_certificate_pem: str
+    ) -> None:
+        """Set the paired identity that the GameStream HTTPS requests use.
+
+        Use the identity and the server certificate of a successful pairing.
+        pair_client sets them itself.
+        """
+        self._identity = identity
+        self._server_certificate_pem = server_certificate_pem
+        self._ssl_context = None
+
+    async def _paired_request(
+        self,
+        path: str,
+        query: dict[str, str] | None = None,
+        *,
+        check_status: bool = True,
+    ) -> Element:
+        """Send a GameStream request over HTTPS and return the XML root."""
+        if self._identity is None or self._server_certificate_pem is None:
+            msg = "Call set_identity or pair_client before a paired request"
+            raise SunshineError(msg)
+        identity = self._identity
+        if self._ssl_context is None:
+            self._ssl_context = await asyncio.get_running_loop().run_in_executor(
+                None, _client_ssl_context, identity, self._server_certificate_pem
+            )
+        ssl_context = self._ssl_context
+        if self._https_port is None:
+            self._https_port = (await self.get_server_info()).https_port
+        url = self._gamestream_url(path, self._https_port)
+        try:
+            body = await self._request(
+                METH_GET,
+                url.with_query({"uniqueid": identity.unique_id} | (query or {})),
+                ssl_context=ssl_context,
+            )
+        except SunshineConnectionError as err:
+            if isinstance(err.__cause__, ClientConnectorCertificateError):
+                msg = "The HTTPS server does not use the certificate from pairing"
+                raise SunshineCertificateMismatchError(msg) from err
+            raise
+        try:
+            root = ElementTree.fromstring(body)
+        except ParseError as err:
+            msg = f"Invalid XML response from {url}"
+            raise SunshineError(msg) from err
+        status = root.get("status_code", "")
+        message = root.get("status_message", "")
+        # Sunshine completes the TLS handshake with an unknown or blocked
+        # client certificate and then answers every request with status 401.
+        if status == "401":
+            msg = f"Sunshine did not accept the client certificate: {message}"
+            raise SunshineClientNotAuthorizedError(msg)
+        if check_status and status != "200":
+            msg = f"Unexpected status {status} from {url}: {message}"
+            raise SunshineError(msg)
+        return root
+
+    async def get_paired_server_info(self) -> ServerInfo:
+        """Return the server info over HTTPS, with the MAC address."""
+        return self._server_info(await self._paired_request("/serverinfo"))
+
+    async def get_app_list(self) -> list[GameStreamApp]:
+        """Return the apps with the exact IDs that Sunshine uses."""
+        root = await self._paired_request("/applist")
+        return [
+            GameStreamApp(
+                id=int(app.findtext("ID", "0")),
+                title=app.findtext("AppTitle", ""),
+                hdr_supported=app.findtext("IsHdrSupported") == "1",
+            )
+            for app in root.iter("App")
+        ]
+
+    async def launch_app(self, app_id: int, *, local_audio: bool = True) -> None:
+        """Launch an app without a stream.
+
+        Sunshine starts the app and drops the stream setup when no client
+        connects. The app runs until it exits or close_app closes it.
+        """
+        root = await self._paired_request(
+            "/launch",
+            {
+                "appid": str(app_id),
+                "mode": LAUNCH_MODE,
+                "sops": "0",
+                # Sunshine needs a key for the stream, also when no stream starts.
+                "rikey": secrets.token_bytes(16).hex(),
+                "rikeyid": str(secrets.randbits(31)),
+                "localAudioPlayMode": str(int(local_audio)),
+                # Sunshine rejects a client without encryption support when
+                # the user sets encryption to mandatory.
+                "corever": "1",
+            },
+            check_status=False,
+        )
+        status = root.get("status_code", "")
+        message = root.get("status_message", "")
+        # We send all required parameters, so 400 means that an app runs.
+        if status == "400":
+            msg = f"Sunshine did not launch app {app_id}: {message}"
+            raise SunshineAppRunningError(msg)
+        if status != "200" or root.findtext("gamesession") != "1":
+            msg = f"Sunshine did not launch app {app_id} (status {status}): {message}"
+            raise SunshineLaunchError(msg)
 
     async def close_app(self) -> None:
         """Close the app that is streaming."""
