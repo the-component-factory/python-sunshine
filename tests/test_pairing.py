@@ -70,8 +70,8 @@ def _private_key_pem(key: rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey) -> str
     ).decode()
 
 
-@pytest.fixture(scope="session")
-def server_identity() -> ServerIdentity:
+@pytest.fixture(name="server_identity", scope="session")
+def server_identity_fixture() -> ServerIdentity:
     """Return the identity of the fake server, like Sunshine makes it."""
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     return ServerIdentity(
@@ -79,14 +79,14 @@ def server_identity() -> ServerIdentity:
     )
 
 
-@pytest.fixture(scope="session")
-def client_identity() -> ClientIdentity:
+@pytest.fixture(name="client_identity", scope="session")
+def client_identity_fixture() -> ClientIdentity:
     """Return a generated client identity."""
     return ClientIdentity.generate()
 
 
-@pytest.fixture(scope="session")
-def ec_identity() -> ServerIdentity:
+@pytest.fixture(name="ec_identity", scope="session")
+def ec_identity_fixture() -> ServerIdentity:
     """Return an identity with an EC key, which GameStream does not support."""
     key = ec.generate_private_key(ec.SECP256R1())
     return ServerIdentity(_make_certificate(key, "EC"), _private_key_pem(key))
