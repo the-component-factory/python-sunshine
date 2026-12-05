@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import aiohttp
-from aiohttp.hdrs import METH_GET, METH_POST
+from aiohttp.hdrs import METH_DELETE, METH_GET, METH_POST
 from aiointercept import aiointercept
 import pytest
 
@@ -21,6 +21,8 @@ from . import load_fixture
 from .const import GAMESTREAM_URL, HEADERS, WEB_UI_URL
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
     from syrupy import SnapshotAssertion
 
 
@@ -219,3 +221,68 @@ async def test_set_client_enabled_unknown_client(
     responses.post(f"{WEB_UI_URL}/api/clients/update", json={"status": False})
     with pytest.raises(SunshineError):
         await client.set_client_enabled("unknown", enabled=False)
+
+
+PAIRING_ID = "0123456789abcdef0123456789abcdef"
+
+
+async def test_get_pending_pairings(
+    responses: aiointercept,
+    client: SunshineClient,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Test retrieving the pending pairing requests."""
+    responses.get(f"{WEB_UI_URL}/api/pin", body=load_fixture("pending_pairings.json"))
+    assert await client.get_pending_pairings() == snapshot
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/pin",
+        METH_GET,
+        headers=HEADERS | {"Authorization": "Basic dXNlcjpwYXNz"},
+    )
+
+
+async def test_pair(responses: aiointercept, client: SunshineClient) -> None:
+    """Test completing a pending pairing with a PIN."""
+    responses.post(f"{WEB_UI_URL}/api/pin", json={"status": True})
+    await client.pair(PAIRING_ID, "1234", "Steam Deck")
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/pin",
+        METH_POST,
+        json={"pairing_id": PAIRING_ID, "pin": "1234", "name": "Steam Deck"},
+    )
+
+
+async def test_cancel_pairing(responses: aiointercept, client: SunshineClient) -> None:
+    """Test cancelling a pending pairing."""
+    responses.delete(f"{WEB_UI_URL}/api/pin", json={"status": True})
+    await client.cancel_pairing(PAIRING_ID)
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/pin", METH_DELETE, json={"pairing_id": PAIRING_ID}
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "call"),
+    [
+        pytest.param(
+            METH_POST,
+            lambda client: client.pair(PAIRING_ID, "0000", "Steam Deck"),
+            id="pair",
+        ),
+        pytest.param(
+            METH_DELETE,
+            lambda client: client.cancel_pairing(PAIRING_ID),
+            id="cancel_pairing",
+        ),
+    ],
+)
+async def test_pairing_failed(
+    responses: aiointercept,
+    client: SunshineClient,
+    method: str,
+    call: Callable[[SunshineClient], Awaitable[None]],
+) -> None:
+    """Test that a failed pairing action raises a Sunshine error."""
+    responses.add(f"{WEB_UI_URL}/api/pin", method=method, json={"status": False})
+    with pytest.raises(SunshineError):
+        await call(client)

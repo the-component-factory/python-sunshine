@@ -1,0 +1,9 @@
+{
+  "pairings": [
+    {
+      "id": "0123456789abcdef0123456789abcdef",
+      "name": "Steam Deck",
+      "address": "192.168.1.42"
+    }
+  ]
+}

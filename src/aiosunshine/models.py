@@ -82,3 +82,19 @@ class StatusResponse(DataClassORJSONMixin):
     """Response of Web UI API endpoints that only report success."""
 
     status: bool
+
+
+@dataclass(frozen=True)
+class PendingPairing(DataClassORJSONMixin):
+    """A Moonlight pairing request that waits for a PIN."""
+
+    id: str
+    name: str
+    address: str
+
+
+@dataclass(frozen=True)
+class PendingPairingsResponse(DataClassORJSONMixin):
+    """Response of the GET /api/pin endpoint."""
+
+    pairings: list[PendingPairing] = field(default_factory=list)
