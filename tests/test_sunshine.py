@@ -18,7 +18,7 @@ from aiosunshine import (
 )
 
 from . import load_fixture
-from .const import GAMESTREAM_URL, HEADERS, WEB_UI_URL
+from .const import GAMESTREAM_URL, HEADERS, LATEST_RELEASE_URL, WEB_UI_URL
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -286,3 +286,57 @@ async def test_pairing_failed(
     responses.add(f"{WEB_UI_URL}/api/pin", method=method, json={"status": False})
     with pytest.raises(SunshineError):
         await call(client)
+
+
+async def test_get_latest_release(
+    responses: aiointercept,
+    client: SunshineClient,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Test retrieving the latest Sunshine release without the Sunshine login."""
+    responses.get(LATEST_RELEASE_URL, body=load_fixture("release.json"))
+    assert await client.get_latest_release() == snapshot
+    responses.assert_called_once_with(
+        LATEST_RELEASE_URL,
+        METH_GET,
+        headers=HEADERS | {"Accept": "application/vnd.github+json"},
+    )
+    assert responses.last_request is not None
+    assert "Authorization" not in responses.last_request.headers
+
+
+async def test_get_latest_release_own_session(responses: aiointercept) -> None:
+    """Test that the client creates a session for the release request."""
+    responses.get(LATEST_RELEASE_URL, body=load_fixture("release.json"))
+    async with SunshineClient("sunshine.local") as client:
+        await client.get_latest_release()
+        assert isinstance(client.session, aiohttp.ClientSession)
+    assert client.session.closed
+
+
+async def test_get_latest_release_unexpected_status(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that an error status from GitHub raises a Sunshine error."""
+    responses.get(LATEST_RELEASE_URL, status=403)
+    with pytest.raises(SunshineError):
+        await client.get_latest_release()
+
+
+async def test_get_latest_release_connection_error(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that a dropped connection to GitHub raises a connection error."""
+    responses.get(LATEST_RELEASE_URL, exception=True)
+    with pytest.raises(SunshineConnectionError):
+        await client.get_latest_release()
+
+
+async def test_get_latest_release_timeout(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that a timeout on GitHub raises a connection error."""
+    responses.get(LATEST_RELEASE_URL, body=load_fixture("release.json"))
+    client.request_timeout = 0
+    with pytest.raises(SunshineConnectionError):
+        await client.get_latest_release()

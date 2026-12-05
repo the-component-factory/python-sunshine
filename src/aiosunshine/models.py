@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 from mashumaro import field_options
 from mashumaro.mixins.orjson import DataClassORJSONMixin
@@ -98,3 +99,21 @@ class PendingPairingsResponse(DataClassORJSONMixin):
     """Response of the GET /api/pin endpoint."""
 
     pairings: list[PendingPairing] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Release(DataClassORJSONMixin):
+    """A Sunshine release on GitHub.
+
+    The version has the same format as SystemInfo.version, for example
+    2026.914.233613. Compare the parts as numbers, not as strings.
+    """
+
+    version: str = field(metadata=field_options(alias="tag_name"))
+    url: str = field(metadata=field_options(alias="html_url"))
+    notes: str | None = field(default=None, metadata=field_options(alias="body"))
+
+    @classmethod
+    def __pre_deserialize__(cls, d: dict[Any, Any]) -> dict[Any, Any]:
+        """Remove the v prefix of the tag, which Sunshine does not report."""
+        return d | {"tag_name": d["tag_name"].removeprefix("v")}
