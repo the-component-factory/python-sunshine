@@ -96,6 +96,28 @@ async def test_get_paired_server_info(
     assert await paired_client.get_paired_server_info() == snapshot
 
 
+@pytest.mark.parametrize(
+    "mac",
+    [
+        pytest.param("00:00:00:00:00:00", id="unknown"),
+        pytest.param("02:00:00:00:00:00", id="macos_placeholder"),
+    ],
+)
+async def test_get_paired_server_info_unknown_mac(
+    responses: aiointercept,
+    paired_client: SunshineClient,
+    client_identity: ClientIdentity,
+    mac: str,
+) -> None:
+    """Test that a placeholder MAC address gives no MAC address."""
+    responses.get(
+        f"{HTTPS_URL}/serverinfo?uniqueid={client_identity.unique_id}",
+        body=_xml("200", mac=mac),
+    )
+    server_info = await paired_client.get_paired_server_info()
+    assert server_info.mac_address is None
+
+
 async def test_get_app_list(
     responses: aiointercept,
     paired_client: SunshineClient,
