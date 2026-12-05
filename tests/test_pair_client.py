@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from functools import partial
+from json import loads
 import re
 import ssl
 from typing import TYPE_CHECKING, Any
@@ -19,7 +21,9 @@ from yarl import URL
 
 from aiosunshine import (
     ClientIdentity,
+    GameStreamApp,
     PairingResult,
+    ServerInfo,
     SunshineClient,
     SunshineConnectionError,
     SunshinePairingError,
@@ -59,9 +63,11 @@ CLIENT_SECRET = bytes(range(32, 48))
 def _xml(status: int = 200, **fields: str) -> str:
     paired = fields.pop("paired", "1" if status == 200 else "0")
     body = "".join(f"<{name}>{value}</{name}>" for name, value in fields.items())
+    # Sunshine sends a status message only with an error.
+    message = "" if status == 200 else ' status_message="message"'
     return (
         '<?xml version="1.0" encoding="utf-8"?>'
-        f'<root status_code="{status}" status_message="message">'
+        f'<root status_code="{status}"{message}>'
         f"<paired>{paired}</paired>{body}</root>"
     )
 
@@ -192,6 +198,82 @@ class FakeSunshineHost:
         if self.client_name is not None and self.list_client:
             clients.append({"name": self.client_name, "uuid": NEW_CLIENT_UUID})
         return CallbackResult(payload={"named_certs": clients, "status": True})
+
+
+@dataclass
+class RecordedSunshineHost:
+    """A host that answers with the responses of a recorded real Sunshine.
+
+    The recording lists the requests in the order that Sunshine answered them.
+    A request waits until all earlier requests have their answer, so the
+    concurrent requests of pair_client finish in the recorded order.
+    """
+
+    exchange: list[dict[str, Any]]
+    _claimed: set[int] = field(default_factory=set)
+    _answered: list[asyncio.Event] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Make one event for each recorded request."""
+        self._answered = [asyncio.Event() for _ in self.exchange]
+
+    @property
+    def unanswered(self) -> list[str]:
+        """Return the recorded requests that the client did not send."""
+        return [
+            f"{entry['method']} {entry['url']}"
+            for index, entry in enumerate(self.exchange)
+            if index not in self._claimed
+        ]
+
+    def register(self, responses: aiointercept) -> None:
+        """Answer every GET and POST request."""
+        for method in (METH_GET, METH_POST):
+            responses.add(
+                re.compile(".*"),
+                method,
+                callback=partial(self._answer, method),
+                repeat=True,
+            )
+
+    async def _answer(
+        self, method: str, url: URL, *, json: Any, **_: Any
+    ) -> CallbackResult:
+        index = next(
+            (
+                index
+                for index, entry in enumerate(self.exchange)
+                if index not in self._claimed
+                and entry["method"] == method
+                and _same_request(URL(entry["url"]), url)
+            ),
+            None,
+        )
+        if index is None:
+            return CallbackResult(status=500, body=f"Not recorded: {method} {url}")
+        entry = self.exchange[index]
+        if json != entry["json"]:
+            return CallbackResult(status=500, body=f"Other JSON body: {json}")
+        self._claimed.add(index)
+        for answered in self._answered[:index]:
+            await answered.wait()
+        self._answered[index].set()
+        body: str = entry["body"]
+        return CallbackResult(
+            status=entry["status"],
+            body=body,
+            content_type="text/xml" if body.startswith("<?xml") else "application/json",
+        )
+
+
+def _same_request(recorded: URL, url: URL) -> bool:
+    """Return True if the URLs have the same scheme, port, path and query."""
+    return (recorded.scheme, recorded.port, recorded.path, dict(recorded.query)) == (
+        url.scheme,
+        url.port,
+        url.path,
+        dict(url.query),
+    )
 
 
 def register_web_ui(responses: aiointercept, version: str = SUPPORTED_VERSION) -> None:
@@ -560,3 +642,39 @@ async def test_client_ssl_context_other_certificate(
             await asyncio.open_connection(
                 "127.0.0.1", server.sockets[0].getsockname()[1], ssl=context
             )
+
+
+@pytest.mark.usefixtures("fixed_randomness")
+async def test_pair_client_recorded(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test pairing and paired requests against a recorded real Sunshine.
+
+    The recording is from Sunshine 2026.914.233613 on macOS, made with
+    scripts/record_pairing.py and the fixed randomness of these tests. The
+    host answers only the exact recorded requests.
+    """
+    identity = ClientIdentity(**loads(load_fixture("recorded_pairing/identity.json")))
+    host = RecordedSunshineHost(loads(load_fixture("recorded_pairing/exchange.json")))
+    host.register(responses)
+
+    result = await client.pair_client(identity, "HA recording")
+
+    assert result == PairingResult(
+        **loads(load_fixture("recorded_pairing/pairing_result.json"))
+    )
+    # Over loopback, Sunshine sends the MAC address 00:00:00:00:00:00.
+    assert await client.get_paired_server_info() == ServerInfo(
+        unique_id="83EC6543-CA33-D40B-7019-0EEF9D93164E",
+        hostname="gaming-pc",
+        current_app_id=881448767,
+        https_port=47984,
+        is_sunshine=True,
+        mac_address=None,
+        paired=True,
+    )
+    assert await client.get_app_list() == [
+        GameStreamApp(id=881448767, title="Desktop", hdr_supported=True),
+        GameStreamApp(id=1093255277, title="Steam Big Picture", hdr_supported=True),
+    ]
+    assert host.unanswered == []
