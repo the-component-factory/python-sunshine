@@ -17,21 +17,38 @@
   dict({
     'current_app_id': 0,
     'hostname': 'gaming-pc',
+    'is_sunshine': True,
     'unique_id': '0123456789ABCDEF',
-    'version': '2025.628.4510',
   })
 # ---
 # name: test_get_server_info[idle][streaming]
+  False
+# ---
+# name: test_get_server_info[not_sunshine]
+  dict({
+    'current_app_id': 0,
+    'hostname': 'old-pc',
+    'is_sunshine': False,
+    'unique_id': '0123456789ABCDEF',
+  })
+# ---
+# name: test_get_server_info[not_sunshine][streaming]
   False
 # ---
 # name: test_get_server_info[streaming]
   dict({
     'current_app_id': 881448767,
     'hostname': 'gaming-pc',
+    'is_sunshine': True,
     'unique_id': '0123456789ABCDEF',
-    'version': '2025.628.4510',
   })
 # ---
 # name: test_get_server_info[streaming][streaming]
   True
+# ---
+# name: test_get_system_info
+  dict({
+    'platform': 'windows',
+    'version': '2025.628.4510',
+  })
 # ---
