@@ -19,7 +19,12 @@ from aiosunshine.exceptions import (
     SunshineConnectionError,
     SunshineError,
 )
-from aiosunshine.models import PairedClient, PairedClientsResponse, ServerInfo
+from aiosunshine.models import (
+    PairedClient,
+    PairedClientsResponse,
+    ServerInfo,
+    SystemInfo,
+)
 
 VERSION = "1"
 
@@ -93,7 +98,11 @@ class SunshineClient:
         return await self._request(method, self.web_ui_url.joinpath(path))
 
     async def get_server_info(self) -> ServerInfo:
-        """Return the current server state."""
+        """Return the current server state.
+
+        The appversion field of /serverinfo is a fixed GameStream version for
+        Moonlight, so use get_system_info for the Sunshine version.
+        """
         url = URL.build(
             scheme="http",
             host=self.host,
@@ -110,9 +119,14 @@ class SunshineClient:
         return ServerInfo(
             unique_id=root.findtext("uniqueid", ""),
             hostname=root.findtext("hostname", self.host),
-            version=root.findtext("appversion", ""),
             current_app_id=int(root.findtext("currentgame", "0")),
+            is_sunshine=root.findtext("state", "").startswith("SUNSHINE_SERVER_"),
         )
+
+    async def get_system_info(self) -> SystemInfo:
+        """Return the Sunshine version and platform."""
+        body = await self._web_request(METH_GET, "api/config")
+        return SystemInfo.from_json(body)
 
     async def get_paired_clients(self) -> list[PairedClient]:
         """Return the Moonlight clients that are paired with Sunshine."""

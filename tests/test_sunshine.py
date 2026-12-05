@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     [
         pytest.param("serverinfo.xml", id="streaming"),
         pytest.param("serverinfo_idle.xml", id="idle"),
+        pytest.param("serverinfo_not_sunshine.xml", id="not_sunshine"),
     ],
 )
 async def test_get_server_info(
@@ -56,6 +57,21 @@ async def test_get_paired_clients(
     assert await client.get_paired_clients() == snapshot
     responses.assert_called_once_with(
         f"{WEB_UI_URL}/api/clients/list",
+        METH_GET,
+        headers=HEADERS | {"Authorization": "Basic dXNlcjpwYXNz"},
+    )
+
+
+async def test_get_system_info(
+    responses: aiointercept,
+    client: SunshineClient,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Test retrieving the Sunshine version and platform."""
+    responses.get(f"{WEB_UI_URL}/api/config", body=load_fixture("config.json"))
+    assert await client.get_system_info() == snapshot
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/config",
         METH_GET,
         headers=HEADERS | {"Authorization": "Basic dXNlcjpwYXNz"},
     )

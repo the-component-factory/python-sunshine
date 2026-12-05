@@ -36,6 +36,9 @@ async def main() -> None:
         server_info = await client.get_server_info()
         print(server_info.hostname, server_info.streaming)
 
+        system_info = await client.get_system_info()
+        print(system_info.version, system_info.platform)
+
         for paired_client in await client.get_paired_clients():
             print(paired_client.name)
 

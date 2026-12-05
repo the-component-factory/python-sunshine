@@ -14,13 +14,22 @@ class ServerInfo:
 
     unique_id: str
     hostname: str
-    version: str
     current_app_id: int
+    # Old NVIDIA GameStream hosts and some forks answer /serverinfo too.
+    is_sunshine: bool
 
     @property
     def streaming(self) -> bool:
         """Return True if an app is streaming."""
         return self.current_app_id > 0
+
+
+@dataclass(frozen=True)
+class SystemInfo(DataClassORJSONMixin):
+    """Version and platform of Sunshine, from the /api/config endpoint."""
+
+    version: str
+    platform: str
 
 
 @dataclass(frozen=True)
