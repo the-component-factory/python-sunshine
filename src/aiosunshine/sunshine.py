@@ -695,8 +695,9 @@ def _client_ssl_context(
     temporary file, so run it in an executor.
     """
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    # The certificate of Sunshine is self-signed and has no host name.
-    context.check_hostname = False
+    # The certificate of Sunshine is self-signed and has no host name. The
+    # pinned certificate below replaces the host name check.
+    context.check_hostname = False  # NOSONAR
     # Trust the exact certificate, although it is not a CA certificate.
     context.verify_flags |= ssl.VerifyFlags.VERIFY_X509_PARTIAL_CHAIN
     context.load_verify_locations(cadata=server_certificate_pem)
