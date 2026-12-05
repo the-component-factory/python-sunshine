@@ -88,8 +88,10 @@ PENDING_PAIRING_POLL_INTERVAL = 0.25
 # display configuration. sops=0 keeps the resolution of the display.
 LAUNCH_MODE = "1920x1080x60"
 
-# Sunshine sends this MAC address when it does not know the real address.
-UNKNOWN_MAC_ADDRESS = "00:00:00:00:00:00"
+# Sunshine sends 00:00:00:00:00:00 when it does not know the real address.
+# On macOS, the system gives Sunshine the placeholder 02:00:00:00:00:00
+# instead of the hardware address.
+UNKNOWN_MAC_ADDRESSES = frozenset({"00:00:00:00:00:00", "02:00:00:00:00:00"})
 
 _PAIRING_STATUS_ERRORS: dict[str, type[SunshinePairingError]] = {
     "408": SunshinePairingTimeoutError,
@@ -230,14 +232,14 @@ class SunshineClient:
 
     def _server_info(self, root: Element) -> ServerInfo:
         """Return the server info in a /serverinfo response."""
-        mac_address = root.findtext("mac", UNKNOWN_MAC_ADDRESS)
+        mac_address = root.findtext("mac")
         return ServerInfo(
             unique_id=root.findtext("uniqueid", ""),
             hostname=root.findtext("hostname", self.host),
             current_app_id=int(root.findtext("currentgame", "0")),
             https_port=int(root.findtext("HttpsPort", str(self.gamestream_port - 5))),
             is_sunshine=root.findtext("state", "").startswith("SUNSHINE_SERVER_"),
-            mac_address=None if mac_address == UNKNOWN_MAC_ADDRESS else mac_address,
+            mac_address=None if mac_address in UNKNOWN_MAC_ADDRESSES else mac_address,
             paired=root.findtext("PairStatus") == "1",
         )
 
