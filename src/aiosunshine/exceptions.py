@@ -1,0 +1,13 @@
+"""Asynchronous Python client for Sunshine."""
+
+
+class SunshineError(Exception):
+    """Generic exception."""
+
+
+class SunshineConnectionError(SunshineError):
+    """Sunshine cannot be reached."""
+
+
+class SunshineAuthenticationError(SunshineError):
+    """The Web UI username or password is wrong."""

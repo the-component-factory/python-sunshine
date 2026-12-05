@@ -1,0 +1,142 @@
+"""Asynchronous Python client for Sunshine."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import aiohttp
+from aiohttp.hdrs import METH_GET, METH_POST
+from aiointercept import aiointercept
+import pytest
+
+from aiosunshine import (
+    SunshineAuthenticationError,
+    SunshineClient,
+    SunshineConnectionError,
+    SunshineError,
+)
+
+from . import load_fixture
+from .const import GAMESTREAM_URL, HEADERS, WEB_UI_URL
+
+if TYPE_CHECKING:
+    from syrupy import SnapshotAssertion
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        pytest.param("serverinfo.xml", id="streaming"),
+        pytest.param("serverinfo_idle.xml", id="idle"),
+    ],
+)
+async def test_get_server_info(
+    responses: aiointercept,
+    client: SunshineClient,
+    snapshot: SnapshotAssertion,
+    fixture: str,
+) -> None:
+    """Test retrieving the server info."""
+    responses.get(f"{GAMESTREAM_URL}/serverinfo", body=load_fixture(fixture))
+    server_info = await client.get_server_info()
+    assert server_info == snapshot
+    assert server_info.streaming == snapshot(name="streaming")
+    responses.assert_called_once_with(
+        f"{GAMESTREAM_URL}/serverinfo", METH_GET, headers=HEADERS
+    )
+
+
+async def test_get_paired_clients(
+    responses: aiointercept,
+    client: SunshineClient,
+    snapshot: SnapshotAssertion,
+) -> None:
+    """Test retrieving the paired clients."""
+    responses.get(f"{WEB_UI_URL}/api/clients/list", body=load_fixture("clients.json"))
+    assert await client.get_paired_clients() == snapshot
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/clients/list",
+        METH_GET,
+        headers=HEADERS | {"Authorization": "Basic dXNlcjpwYXNz"},
+    )
+
+
+async def test_close_app(responses: aiointercept, client: SunshineClient) -> None:
+    """Test closing the running app."""
+    responses.post(f"{WEB_UI_URL}/api/apps/close", json={"status": True})
+    await client.close_app()
+    responses.assert_called_once_with(f"{WEB_UI_URL}/api/apps/close", METH_POST)
+
+
+async def test_restart(responses: aiointercept, client: SunshineClient) -> None:
+    """Test that a dropped connection during restart counts as success."""
+    responses.post(f"{WEB_UI_URL}/api/restart", exception=True)
+    await client.restart()
+
+
+async def test_restart_offline(client: SunshineClient) -> None:
+    """Test that restart raises when Sunshine cannot be reached."""
+    client.host = "127.0.0.1"
+    client.web_ui_port = 1
+    with pytest.raises(SunshineConnectionError):
+        await client.restart()
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        pytest.param(401, id="unauthorized"),
+        pytest.param(302, id="no_credentials_set"),
+    ],
+)
+async def test_authentication_error(
+    responses: aiointercept, client: SunshineClient, status: int
+) -> None:
+    """Test that a wrong login raises an authentication error."""
+    responses.get(f"{WEB_UI_URL}/api/clients/list", status=status)
+    with pytest.raises(SunshineAuthenticationError):
+        await client.get_paired_clients()
+
+
+async def test_unexpected_status(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that an error status raises a Sunshine error."""
+    responses.post(f"{WEB_UI_URL}/api/apps/close", status=500)
+    with pytest.raises(SunshineError):
+        await client.close_app()
+
+
+async def test_connection_error(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that a dropped connection raises a connection error."""
+    responses.get(f"{GAMESTREAM_URL}/serverinfo", exception=True)
+    with pytest.raises(SunshineConnectionError):
+        await client.get_server_info()
+
+
+async def test_invalid_xml(responses: aiointercept, client: SunshineClient) -> None:
+    """Test that an invalid XML response raises a Sunshine error."""
+    responses.get(f"{GAMESTREAM_URL}/serverinfo", body="not xml")
+    with pytest.raises(SunshineError):
+        await client.get_server_info()
+
+
+async def test_timeout(responses: aiointercept) -> None:
+    """Test that a timeout raises a connection error."""
+    responses.get(f"{GAMESTREAM_URL}/serverinfo", body=load_fixture("serverinfo.xml"))
+    async with SunshineClient("sunshine.local", request_timeout=0) as client:
+        with pytest.raises(SunshineConnectionError):
+            await client.get_server_info()
+
+
+async def test_own_session(responses: aiointercept) -> None:
+    """Test that the client creates and closes its own session."""
+    responses.get(
+        f"{GAMESTREAM_URL}/serverinfo", body=load_fixture("serverinfo_idle.xml")
+    )
+    async with SunshineClient("sunshine.local") as client:
+        await client.get_server_info()
+        assert isinstance(client.session, aiohttp.ClientSession)
+    assert client.session.closed

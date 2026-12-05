@@ -1,0 +1,42 @@
+"""Models for Sunshine."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from mashumaro import field_options
+from mashumaro.mixins.orjson import DataClassORJSONMixin
+
+
+@dataclass(frozen=True)
+class ServerInfo:
+    """State reported by the GameStream /serverinfo endpoint."""
+
+    unique_id: str
+    hostname: str
+    version: str
+    current_app_id: int
+
+    @property
+    def streaming(self) -> bool:
+        """Return True if an app is streaming."""
+        return self.current_app_id > 0
+
+
+@dataclass(frozen=True)
+class PairedClient(DataClassORJSONMixin):
+    """A Moonlight client that is paired with Sunshine."""
+
+    name: str
+    uuid: str
+    # Sunshine versions before client toggles do not send this field.
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
+class PairedClientsResponse(DataClassORJSONMixin):
+    """Response of the /api/clients/list endpoint."""
+
+    clients: list[PairedClient] = field(
+        default_factory=list, metadata=field_options(alias="named_certs")
+    )

@@ -1,0 +1,14 @@
+{
+  "named_certs": [
+    {
+      "name": "Steam Deck",
+      "uuid": "6E3C3F47-8D5E-4C3B-9A1E-2F7D6B8C9A01",
+      "enabled": true
+    },
+    {
+      "name": "Living room TV",
+      "uuid": "1B2C3D4E-5F60-4718-89AB-CDEF01234567"
+    }
+  ],
+  "status": true
+}
