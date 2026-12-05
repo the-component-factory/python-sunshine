@@ -1,4 +1,14 @@
 # serializer version: 1
+# name: test_get_latest_release
+  dict({
+    'notes': '''
+      ## ‼️ Attention
+      This release contains a high-severity security update for Linux hosts.
+    ''',
+    'url': 'https://github.com/SunshineStream/Sunshine/releases/tag/v2026.914.233613',
+    'version': '2026.914.233613',
+  })
+# ---
 # name: test_get_paired_clients
   list([
     dict({

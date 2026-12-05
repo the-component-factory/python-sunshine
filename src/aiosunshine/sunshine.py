@@ -28,12 +28,18 @@ from aiosunshine.models import (
     PairedClientsResponse,
     PendingPairing,
     PendingPairingsResponse,
+    Release,
     ServerInfo,
     StatusResponse,
     SystemInfo,
 )
 
 VERSION = "1"
+
+# The LizardByte/Sunshine repository moved here, and the old URL redirects.
+LATEST_RELEASE_URL = URL(
+    "https://api.github.com/repos/SunshineStream/Sunshine/releases/latest"
+)
 
 
 @dataclass
@@ -247,6 +253,39 @@ class SunshineClient:
             # Sunshine restarts before it sends a response, so the connection drops.
             if not isinstance(err.__cause__, ServerDisconnectedError):
                 raise
+
+    async def get_latest_release(self) -> Release:
+        """Return the latest stable Sunshine release from GitHub.
+
+        GitHub skips prereleases and drafts for this endpoint. The request
+        does not send the Sunshine login and verifies the TLS certificate.
+        """
+        if self.session is None:
+            self.session = ClientSession()
+            self._close_session = True
+
+        try:
+            async with asyncio.timeout(self.request_timeout):
+                response = await self.session.get(
+                    LATEST_RELEASE_URL,
+                    headers={
+                        "Accept": "application/vnd.github+json",
+                        "User-Agent": f"python-sunshine/{VERSION}",
+                    },
+                )
+                body = await response.text()
+        except TimeoutError as err:
+            msg = f"Timeout occurred while connecting to {LATEST_RELEASE_URL}"
+            raise SunshineConnectionError(msg) from err
+        except ClientError as err:
+            msg = f"Error occurred while communicating with GitHub: {err}"
+            raise SunshineConnectionError(msg) from err
+
+        if response.status >= HTTPStatus.BAD_REQUEST:
+            msg = f"Unexpected status {response.status} from GitHub: {body}"
+            raise SunshineError(msg)
+
+        return Release.from_json(body)
 
     async def close(self) -> None:
         """Close open client session."""
