@@ -49,3 +49,10 @@ class PairedClientsResponse(DataClassORJSONMixin):
     clients: list[PairedClient] = field(
         default_factory=list, metadata=field_options(alias="named_certs")
     )
+
+
+@dataclass(frozen=True)
+class StatusResponse(DataClassORJSONMixin):
+    """Response of Web UI API endpoints that only report success."""
+
+    status: bool

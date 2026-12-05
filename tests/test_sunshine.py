@@ -156,3 +156,32 @@ async def test_own_session(responses: aiointercept) -> None:
         await client.get_server_info()
         assert isinstance(client.session, aiohttp.ClientSession)
     assert client.session.closed
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param({"enabled": True}, id="allow"),
+        pytest.param({"enabled": False}, id="block"),
+    ],
+)
+async def test_set_client_enabled(
+    responses: aiointercept, client: SunshineClient, kwargs: dict[str, bool]
+) -> None:
+    """Test allowing and blocking a paired client."""
+    responses.post(f"{WEB_UI_URL}/api/clients/update", json={"status": True})
+    await client.set_client_enabled("6E3C3F47-8D5E-4C3B-9A1E-2F7D6B8C9A01", **kwargs)
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/clients/update",
+        METH_POST,
+        json={"uuid": "6E3C3F47-8D5E-4C3B-9A1E-2F7D6B8C9A01"} | kwargs,
+    )
+
+
+async def test_set_client_enabled_unknown_client(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that an unknown client raises a Sunshine error."""
+    responses.post(f"{WEB_UI_URL}/api/clients/update", json={"status": False})
+    with pytest.raises(SunshineError):
+        await client.set_client_enabled("unknown", enabled=False)
