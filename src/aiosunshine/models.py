@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+import secrets
 from typing import Any
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID
 from mashumaro import field_options
 from mashumaro.mixins.orjson import DataClassORJSONMixin
 
@@ -124,3 +130,50 @@ class Release(DataClassORJSONMixin):
     def __pre_deserialize__(cls, d: dict[Any, Any]) -> dict[Any, Any]:
         """Remove the v prefix of the tag, which Sunshine does not report."""
         return d | {"tag_name": d["tag_name"].removeprefix("v")}
+
+
+@dataclass(frozen=True)
+class ClientIdentity:
+    """The certificate and key that a GameStream client pairs with."""
+
+    # Sunshine uses this value only to tell concurrent pairing sessions apart.
+    unique_id: str
+    certificate_pem: str
+    private_key_pem: str
+
+    @classmethod
+    def generate(cls) -> ClientIdentity:
+        """Generate a new identity with an RSA-2048 key.
+
+        Key generation is CPU-bound and can take about a second on slow
+        hardware. Run this method in an executor, not in the event loop.
+        """
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        # Moonlight uses this name. Sunshine does not check it.
+        name = x509.Name(
+            [x509.NameAttribute(NameOID.COMMON_NAME, "NVIDIA GameStream Client")]
+        )
+        now = datetime.now(UTC)
+        certificate = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            # Moonlight uses serial 0, which cryptography does not allow.
+            # Sunshine compares the full certificate, so the serial is free.
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now)
+            .not_valid_after(now + timedelta(days=365 * 20))
+            .sign(key, hashes.SHA256())
+        )
+        return cls(
+            unique_id=secrets.token_hex(8),
+            certificate_pem=certificate.public_bytes(
+                serialization.Encoding.PEM
+            ).decode(),
+            private_key_pem=key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            ).decode(),
+        )
