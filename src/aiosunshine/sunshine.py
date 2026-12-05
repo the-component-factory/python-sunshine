@@ -4,29 +4,57 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
 from http import HTTPStatus
-from typing import Any, Self
+from pathlib import Path
+import secrets
+import ssl
+import tempfile
+from typing import TYPE_CHECKING, Any, Self
 from xml.etree.ElementTree import ParseError
 import zlib
 
-from aiohttp import ClientError, ClientSession, ServerDisconnectedError
+from aiohttp import (
+    ClientConnectorCertificateError,
+    ClientError,
+    ClientSession,
+    ServerDisconnectedError,
+)
 from aiohttp.hdrs import METH_DELETE, METH_GET, METH_POST
 from defusedxml import ElementTree
 from yarl import URL
 
+from aiosunshine._pairing import (
+    CHALLENGE_LENGTH,
+    SALT_LENGTH,
+    SECRET_LENGTH,
+    client_pairing_secret,
+    derive_key,
+    encrypt_client_challenge,
+    parse_challenge_response,
+    server_challenge_response,
+    verify_pairing_secret,
+)
 from aiosunshine.exceptions import (
     SunshineAppChangedError,
     SunshineAuthenticationError,
     SunshineConnectionError,
     SunshineError,
+    SunshinePairingError,
+    SunshinePairingInProgressError,
+    SunshinePairingNotGenuineError,
+    SunshinePairingTimeoutError,
+    SunshinePairingUnsupportedError,
 )
 from aiosunshine.models import (
     App,
     AppsResponse,
+    ClientIdentity,
     PairedClient,
     PairedClientsResponse,
+    PairingResult,
     PendingPairing,
     PendingPairingsResponse,
     Release,
@@ -35,12 +63,27 @@ from aiosunshine.models import (
     SystemInfo,
 )
 
+if TYPE_CHECKING:
+    from xml.etree.ElementTree import Element
+
 VERSION = "1"
 
 # The LizardByte/Sunshine repository moved here, and the old URL redirects.
 LATEST_RELEASE_URL = URL(
     "https://api.github.com/repos/SunshineStream/Sunshine/releases/latest"
 )
+
+# The first release where POST /api/pin selects the request by ID and waits
+# for the result of the handshake.
+MIN_PAIRING_VERSION = (2026, 914, 233613)
+
+PENDING_PAIRING_POLL_INTERVAL = 0.25
+
+_PAIRING_STATUS_ERRORS: dict[str, type[SunshinePairingError]] = {
+    "408": SunshinePairingTimeoutError,
+    "409": SunshinePairingInProgressError,
+    "503": SunshinePairingInProgressError,
+}
 
 
 @dataclass
@@ -58,6 +101,9 @@ class SunshineClient:
     gamestream_port: int = 47989
     web_ui_port: int = 47990
     request_timeout: int = 10
+    # Bounds the pairing phases of pair_client. Sunshine holds pairing
+    # requests open, so the request timeout is too short.
+    pairing_timeout: float = 30
     _close_session: bool = False
 
     @property
@@ -66,7 +112,13 @@ class SunshineClient:
         return URL.build(scheme="https", host=self.host, port=self.web_ui_port)
 
     async def _raw_request(
-        self, method: str, url: URL, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        url: URL,
+        json: dict[str, Any] | None = None,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+        pairing: bool = False,
     ) -> tuple[int, bytes]:
         """Handle a request to Sunshine and return the status and the raw body."""
         if self.session is None:
@@ -79,7 +131,8 @@ class SunshineClient:
             headers["Authorization"] = f"Basic {base64.b64encode(credentials).decode()}"
 
         try:
-            async with asyncio.timeout(self.request_timeout):
+            # pair_client bounds its requests with pairing_timeout.
+            async with asyncio.timeout(None if pairing else self.request_timeout):
                 response = await self.session.request(
                     method,
                     url,
@@ -87,7 +140,7 @@ class SunshineClient:
                     json=json,
                     # Without a username, Sunshine redirects to its welcome page.
                     allow_redirects=False,
-                    ssl=False,
+                    ssl=ssl_context or False,
                 )
                 body = await response.read()
         except TimeoutError as err:
@@ -108,10 +161,18 @@ class SunshineClient:
         return response.status, body
 
     async def _request(
-        self, method: str, url: URL, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        url: URL,
+        json: dict[str, Any] | None = None,
+        *,
+        ssl_context: ssl.SSLContext | None = None,
+        pairing: bool = False,
     ) -> str:
         """Handle a request to Sunshine."""
-        status, raw_body = await self._raw_request(method, url, json)
+        status, raw_body = await self._raw_request(
+            method, url, json, ssl_context=ssl_context, pairing=pairing
+        )
         body = raw_body.decode()
         if status >= HTTPStatus.BAD_REQUEST:
             msg = f"Unexpected status {status} from {url}: {body}"
@@ -119,10 +180,17 @@ class SunshineClient:
         return body
 
     async def _web_request(
-        self, method: str, path: str, json: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str,
+        json: dict[str, Any] | None = None,
+        *,
+        pairing: bool = False,
     ) -> str:
         """Handle a request to the Web UI API."""
-        return await self._request(method, self.web_ui_url.joinpath(path), json)
+        return await self._request(
+            method, self.web_ui_url.joinpath(path), json, pairing=pairing
+        )
 
     async def get_server_info(self) -> ServerInfo:
         """Return the current server state.
@@ -147,6 +215,7 @@ class SunshineClient:
             unique_id=root.findtext("uniqueid", ""),
             hostname=root.findtext("hostname", self.host),
             current_app_id=int(root.findtext("currentgame", "0")),
+            https_port=int(root.findtext("HttpsPort", str(self.gamestream_port - 5))),
             is_sunshine=root.findtext("state", "").startswith("SUNSHINE_SERVER_"),
         )
 
@@ -286,6 +355,247 @@ class SunshineClient:
             msg = f"Sunshine did not cancel pairing request {pairing_id}"
             raise SunshineError(msg)
 
+    async def pair_client(
+        self, identity: ClientIdentity, name: str = "Home Assistant"
+    ) -> PairingResult:
+        """Pair the identity with Sunshine as a GameStream client.
+
+        This method is the client and the person at the Web UI at the same
+        time. It starts a pairing request, finds it in the pending requests
+        and enters its own PIN. Sunshine stores the client under the name.
+
+        This needs the Web UI login and Sunshine 2026.914.233613 or later.
+        Older versions raise SunshinePairingUnsupportedError. Sunshine shows a
+        "PIN required" notification on the host while the pairing runs.
+        """
+        system_info = await self.get_system_info()
+        if not _supports_pairing(system_info.version):
+            minimum = ".".join(str(part) for part in MIN_PAIRING_VERSION)
+            msg = f"Sunshine {system_info.version} cannot pair, {minimum} can"
+            raise SunshinePairingUnsupportedError(msg)
+        server_info = await self.get_server_info()
+        known_clients = {client.uuid for client in await self.get_paired_clients()}
+        server_certificate_pem = await self._run_pairing(
+            identity, name, server_info.https_port
+        )
+        client_uuid = next(
+            (
+                client.uuid
+                for client in await self.get_paired_clients()
+                if client.uuid not in known_clients and client.name == name
+            ),
+            None,
+        )
+        return PairingResult(server_certificate_pem, client_uuid)
+
+    async def _run_pairing(
+        self, identity: ClientIdentity, name: str, https_port: int
+    ) -> str:
+        """Run the five phases of pairing and return the server certificate."""
+        # Other devices cannot guess the suffix, so the pending request with
+        # this name is the request of this method.
+        device_name = f"{name} {secrets.token_hex(4)}"
+        query = {
+            "uniqueid": identity.unique_id,
+            "devicename": device_name,
+            "updateState": "1",
+        }
+        pin = f"{secrets.randbelow(10000):04d}"
+        salt = secrets.token_bytes(SALT_LENGTH)
+        server_certificate_request: asyncio.Task[Element] | None = None
+        pin_request: asyncio.Task[str] | None = None
+        pairing_id: str | None = None
+        try:
+            async with asyncio.timeout(self.pairing_timeout):
+                # Sunshine answers getservercert only after the PIN is entered.
+                server_certificate_request = asyncio.create_task(
+                    self._pair_request(
+                        self._gamestream_url("/pair"),
+                        query
+                        | {
+                            "phrase": "getservercert",
+                            "salt": salt.hex(),
+                            "clientcert": identity.certificate_pem.encode().hex(),
+                        },
+                    )
+                )
+                pairing_id = await self._find_pending_pairing(
+                    device_name, server_certificate_request
+                )
+                # Sunshine answers the PIN request only after phase 4.
+                pin_request = asyncio.create_task(
+                    self._web_request(
+                        METH_POST,
+                        "api/pin",
+                        {"pairing_id": pairing_id, "pin": pin, "name": name},
+                        pairing=True,
+                    )
+                )
+                # The shield keeps the request open on a timeout, so that
+                # _end_pairing sees that Sunshine still waits for the PIN.
+                server_certificate_pem = _hex_field(
+                    await asyncio.shield(server_certificate_request), "plaincert"
+                ).decode(errors="replace")
+                await self._pairing_handshake(
+                    query, identity, derive_key(salt, pin), server_certificate_pem
+                )
+                await self._pair_challenge(
+                    query, identity, server_certificate_pem, https_port
+                )
+                if not StatusResponse.from_json(await pin_request).status:
+                    msg = "Sunshine did not confirm the pairing"
+                    raise SunshinePairingError(msg)
+        except TimeoutError as err:
+            msg = f"Pairing did not complete in {self.pairing_timeout} seconds"
+            raise SunshinePairingTimeoutError(msg) from err
+        finally:
+            await self._end_pairing(server_certificate_request, pin_request, pairing_id)
+        return server_certificate_pem
+
+    def _gamestream_url(self, path: str, https_port: int | None = None) -> URL:
+        """Return a URL of the GameStream API, over HTTPS if a port is given."""
+        return URL.build(
+            scheme="http" if https_port is None else "https",
+            host=self.host,
+            port=https_port or self.gamestream_port,
+            path=path,
+        )
+
+    async def _pair_request(
+        self,
+        url: URL,
+        query: dict[str, str],
+        ssl_context: ssl.SSLContext | None = None,
+    ) -> Element:
+        """Send a GameStream pairing request and return the XML root."""
+        body = await self._request(
+            METH_GET, url.with_query(query), ssl_context=ssl_context, pairing=True
+        )
+        try:
+            root = ElementTree.fromstring(body)
+        except ParseError as err:
+            msg = f"Invalid XML response from {url}"
+            raise SunshinePairingError(msg) from err
+        status = root.get("status_code", "")
+        if status != "200" or root.findtext("paired") != "1":
+            error = _PAIRING_STATUS_ERRORS.get(status, SunshinePairingError)
+            msg = (
+                f"Sunshine rejected the pairing (status {status}): "
+                f"{root.get('status_message', '')}"
+            )
+            raise error(msg)
+        return root
+
+    async def _find_pending_pairing(
+        self, device_name: str, server_certificate_request: asyncio.Task[Element]
+    ) -> str:
+        """Return the ID of the pending request with the device name."""
+        while not server_certificate_request.done():
+            for pairing in await self.get_pending_pairings():
+                if pairing.name == device_name:
+                    return pairing.id
+            await asyncio.wait(
+                {server_certificate_request}, timeout=PENDING_PAIRING_POLL_INTERVAL
+            )
+        # Sunshine answers getservercert early only to reject the request,
+        # which raises here.
+        await server_certificate_request
+        msg = "Sunshine sent its certificate before the PIN was entered"
+        raise SunshinePairingError(msg)
+
+    async def _pairing_handshake(
+        self,
+        query: dict[str, str],
+        identity: ClientIdentity,
+        key: bytes,
+        server_certificate_pem: str,
+    ) -> None:
+        """Run phases 2 to 4 of pairing."""
+        url = self._gamestream_url("/pair")
+        client_challenge = secrets.token_bytes(CHALLENGE_LENGTH)
+        root = await self._pair_request(
+            url,
+            query
+            | {
+                "clientchallenge": encrypt_client_challenge(key, client_challenge).hex()
+            },
+        )
+        challenge_response = parse_challenge_response(
+            key, _hex_field(root, "challengeresponse")
+        )
+        client_secret = secrets.token_bytes(SECRET_LENGTH)
+        root = await self._pair_request(
+            url,
+            query
+            | {
+                "serverchallengeresp": server_challenge_response(
+                    key,
+                    challenge_response.server_challenge,
+                    identity.certificate_pem,
+                    client_secret,
+                ).hex()
+            },
+        )
+        verify_pairing_secret(
+            _hex_field(root, "pairingsecret"),
+            server_certificate_pem,
+            client_challenge,
+            challenge_response.server_hash,
+        )
+        await self._pair_request(
+            url,
+            query
+            | {
+                "clientpairingsecret": client_pairing_secret(
+                    identity.private_key_pem, client_secret
+                ).hex()
+            },
+        )
+
+    async def _pair_challenge(
+        self,
+        query: dict[str, str],
+        identity: ClientIdentity,
+        server_certificate_pem: str,
+        https_port: int,
+    ) -> None:
+        """Run phase 5, which checks the certificate of the HTTPS server."""
+        ssl_context = await asyncio.get_running_loop().run_in_executor(
+            None, _client_ssl_context, identity, server_certificate_pem
+        )
+        try:
+            await self._pair_request(
+                self._gamestream_url("/pair", https_port),
+                query | {"phrase": "pairchallenge"},
+                ssl_context,
+            )
+        except SunshineConnectionError as err:
+            if isinstance(err.__cause__, ClientConnectorCertificateError):
+                msg = "The HTTPS server does not use the certificate from pairing"
+                raise SunshinePairingNotGenuineError(msg) from err
+            raise
+
+    async def _end_pairing(
+        self,
+        server_certificate_request: asyncio.Task[Element] | None,
+        pin_request: asyncio.Task[str] | None,
+        pairing_id: str | None,
+    ) -> None:
+        """Stop the open pairing requests after a success or a failure."""
+        waits_for_pin = (
+            server_certificate_request is not None
+            and not server_certificate_request.done()
+        )
+        tasks = [task for task in (server_certificate_request, pin_request) if task]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        # Sunshine keeps a request that waits for a PIN for 5 minutes and
+        # rejects new requests with the same unique ID until then.
+        if waits_for_pin and pairing_id is not None:
+            with suppress(SunshineError):
+                await self.cancel_pairing(pairing_id)
+
     async def close_app(self) -> None:
         """Close the app that is streaming."""
         await self._web_request(METH_POST, "api/apps/close")
@@ -356,6 +666,46 @@ class SunshineClient:
 
         """
         await self.close()
+
+
+def _supports_pairing(version: str) -> bool:
+    """Return True if the Sunshine version can pair with pair_client."""
+    try:
+        parts = tuple(int(part) for part in version.split("."))
+    except ValueError:
+        return False
+    return parts >= MIN_PAIRING_VERSION
+
+
+def _hex_field(root: Element, name: str) -> bytes:
+    """Return the bytes of a hex field of a pairing response."""
+    try:
+        return bytes.fromhex(root.findtext(name, ""))
+    except ValueError as err:
+        msg = f"The {name} field is not valid hex"
+        raise SunshinePairingError(msg) from err
+
+
+def _client_ssl_context(
+    identity: ClientIdentity, server_certificate_pem: str
+) -> ssl.SSLContext:
+    """Return a TLS context with the client certificate.
+
+    The context trusts only the server certificate. This function writes a
+    temporary file, so run it in an executor.
+    """
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    # The certificate of Sunshine is self-signed and has no host name.
+    context.check_hostname = False
+    # Trust the exact certificate, although it is not a CA certificate.
+    context.verify_flags |= ssl.VerifyFlags.VERIFY_X509_PARTIAL_CHAIN
+    context.load_verify_locations(cadata=server_certificate_pem)
+    # Python loads a client certificate only from a file.
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "client.pem"
+        path.write_text(identity.certificate_pem + identity.private_key_pem)
+        context.load_cert_chain(path)
+    return context
 
 
 def _app_id(name: str, cover: bytes | None, index: int, *, id_uses_index: bool) -> int:
