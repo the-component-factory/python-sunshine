@@ -25,7 +25,11 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from .exceptions import SunshinePairingError
+from .exceptions import (
+    SunshinePairingError,
+    SunshinePairingNotGenuineError,
+    SunshinePairingWrongPinError,
+)
 
 SALT_LENGTH = 16
 CHALLENGE_LENGTH = 16
@@ -152,13 +156,13 @@ def verify_pairing_secret(
         server_certificate_pem, server_secret, pairing_secret[SECRET_LENGTH:]
     ):
         msg = "The server signature is not valid, the server may not be genuine"
-        raise SunshinePairingError(msg)
+        raise SunshinePairingNotGenuineError(msg)
     expected = hashlib.sha256(
         client_challenge + certificate_signature(server_certificate_pem) + server_secret
     ).digest()
     if not hmac.compare_digest(expected, server_hash):
         msg = "The server hash does not match, the PIN is probably wrong"
-        raise SunshinePairingError(msg)
+        raise SunshinePairingWrongPinError(msg)
 
 
 def client_pairing_secret(client_private_key_pem: str, client_secret: bytes) -> bytes:

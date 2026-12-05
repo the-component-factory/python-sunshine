@@ -75,6 +75,7 @@
   dict({
     'current_app_id': 0,
     'hostname': 'gaming-pc',
+    'https_port': 47984,
     'is_sunshine': True,
     'unique_id': '0123456789ABCDEF',
   })
@@ -86,6 +87,7 @@
   dict({
     'current_app_id': 0,
     'hostname': 'old-pc',
+    'https_port': 47984,
     'is_sunshine': False,
     'unique_id': '0123456789ABCDEF',
   })
@@ -97,6 +99,7 @@
   dict({
     'current_app_id': 881448767,
     'hostname': 'gaming-pc',
+    'https_port': 47984,
     'is_sunshine': True,
     'unique_id': '0123456789ABCDEF',
   })

@@ -22,6 +22,8 @@ class ServerInfo:
     unique_id: str
     hostname: str
     current_app_id: int
+    # The port of the GameStream API over HTTPS, which paired clients use.
+    https_port: int
     # Old NVIDIA GameStream hosts and some forks answer /serverinfo too.
     is_sunshine: bool
 
@@ -177,3 +179,14 @@ class ClientIdentity:
                 serialization.NoEncryption(),
             ).decode(),
         )
+
+
+@dataclass(frozen=True)
+class PairingResult:
+    """The values that a client must store after pairing."""
+
+    # Requests over HTTPS must trust only this certificate.
+    server_certificate_pem: str
+    # The UUID of the new client in get_paired_clients. None when the client
+    # list has no new client with the name.
+    client_uuid: str | None
