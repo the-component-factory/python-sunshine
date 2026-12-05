@@ -26,6 +26,10 @@ class ServerInfo:
     https_port: int
     # Old NVIDIA GameStream hosts and some forks answer /serverinfo too.
     is_sunshine: bool
+    # Sunshine sends the MAC address only to paired clients over HTTPS.
+    mac_address: str | None = None
+    # True only in the answer to a paired client over HTTPS.
+    paired: bool = False
 
     @property
     def streaming(self) -> bool:
@@ -55,6 +59,15 @@ class App:
     # True when Sunshine added the index to the hash input, because an earlier
     # app has the same ID.
     id_uses_index: bool
+
+
+@dataclass(frozen=True)
+class GameStreamApp:
+    """An app in the GameStream app list, which only paired clients get."""
+
+    id: int
+    title: str
+    hdr_supported: bool
 
 
 @dataclass(frozen=True)
