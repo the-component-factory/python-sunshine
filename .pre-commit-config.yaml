@@ -83,6 +83,8 @@ repos:
         name: ✅ Check YAML files
       - id: detect-private-key
         name: 🕵️  Detect Private Keys
+        # The client identity of the recorded pairing in the tests.
+        exclude: ^tests/fixtures/recorded_pairing/identity\.json$
       - id: end-of-file-fixer
         name: ⮐  Fix End of Files
         stages: [pre-commit, pre-push, manual]
