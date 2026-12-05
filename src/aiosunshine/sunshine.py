@@ -6,7 +6,7 @@ import asyncio
 import base64
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Self
+from typing import Any, Self
 from xml.etree.ElementTree import ParseError
 
 from aiohttp import ClientError, ClientSession, ServerDisconnectedError
@@ -23,6 +23,7 @@ from aiosunshine.models import (
     PairedClient,
     PairedClientsResponse,
     ServerInfo,
+    StatusResponse,
     SystemInfo,
 )
 
@@ -51,7 +52,9 @@ class SunshineClient:
         """Return the base URL of the Web UI."""
         return URL.build(scheme="https", host=self.host, port=self.web_ui_port)
 
-    async def _request(self, method: str, url: URL) -> str:
+    async def _request(
+        self, method: str, url: URL, json: dict[str, Any] | None = None
+    ) -> str:
         """Handle a request to Sunshine."""
         if self.session is None:
             self.session = ClientSession()
@@ -68,6 +71,7 @@ class SunshineClient:
                     method,
                     url,
                     headers=headers,
+                    json=json,
                     # Without a username, Sunshine redirects to its welcome page.
                     allow_redirects=False,
                     ssl=False,
@@ -93,9 +97,11 @@ class SunshineClient:
 
         return body
 
-    async def _web_request(self, method: str, path: str) -> str:
+    async def _web_request(
+        self, method: str, path: str, json: dict[str, Any] | None = None
+    ) -> str:
         """Handle a request to the Web UI API."""
-        return await self._request(method, self.web_ui_url.joinpath(path))
+        return await self._request(method, self.web_ui_url.joinpath(path), json)
 
     async def get_server_info(self) -> ServerInfo:
         """Return the current server state.
@@ -132,6 +138,18 @@ class SunshineClient:
         """Return the Moonlight clients that are paired with Sunshine."""
         body = await self._web_request(METH_GET, "api/clients/list")
         return PairedClientsResponse.from_json(body).clients
+
+    async def set_client_enabled(self, uuid: str, *, enabled: bool) -> None:
+        """Allow or block a paired Moonlight client.
+
+        When a client is blocked, Sunshine ends its stream.
+        """
+        body = await self._web_request(
+            METH_POST, "api/clients/update", {"uuid": uuid, "enabled": enabled}
+        )
+        if not StatusResponse.from_json(body).status:
+            msg = f"Sunshine did not update client {uuid}"
+            raise SunshineError(msg)
 
     async def close_app(self) -> None:
         """Close the app that is streaming."""
