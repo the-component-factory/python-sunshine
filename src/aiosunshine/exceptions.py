@@ -15,3 +15,7 @@ class SunshineAuthenticationError(SunshineError):
 
 class SunshineAppChangedError(SunshineError):
     """The app list changed since get_apps. Call get_apps again."""
+
+
+class SunshinePairingError(SunshineError):
+    """Pairing failed, because the PIN is wrong or the server is not genuine."""
