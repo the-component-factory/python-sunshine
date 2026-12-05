@@ -11,3 +11,7 @@ class SunshineConnectionError(SunshineError):
 
 class SunshineAuthenticationError(SunshineError):
     """The Web UI username or password is wrong."""
+
+
+class SunshineAppChangedError(SunshineError):
+    """The app list changed since get_apps. Call get_apps again."""

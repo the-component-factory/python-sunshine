@@ -40,6 +40,13 @@ class App:
     name: str
     # The ID that /serverinfo reports in currentgame while the app runs.
     id: int
+    # The position in the app list. Sunshine finds the cover by this index.
+    index: int
+    # False when the app uses the default image of Sunshine.
+    has_cover: bool
+    # True when Sunshine added the index to the hash input, because an earlier
+    # app has the same ID.
+    id_uses_index: bool
 
 
 @dataclass(frozen=True)

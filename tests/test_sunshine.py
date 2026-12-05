@@ -11,6 +11,7 @@ import pytest
 
 from aiosunshine import (
     App,
+    SunshineAppChangedError,
     SunshineAuthenticationError,
     SunshineClient,
     SunshineConnectionError,
@@ -80,8 +81,20 @@ async def test_get_system_info(
     )
 
 
-async def test_get_apps(responses: aiointercept, client: SunshineClient) -> None:
-    """Test that the app IDs match the IDs that Sunshine computes."""
+async def test_get_apps(
+    responses: aiointercept, client: SunshineClient, snapshot: SnapshotAssertion
+) -> None:
+    """Test that the app IDs match the IDs that Sunshine computes.
+
+    - Desktop: the CRC32 of the name.
+    - Steam Big Picture: the CRC32 of the name plus the SHA-256 hex digest of
+      the cover.
+    - The second Desktop: the ID of the first Desktop is taken, so Sunshine
+      adds the index to the hash input.
+    - Unreadable: Sunshine sends 400, so the app is left out.
+    - App 287 DnAK: the CRC32 of this name is 0x80000000. abs(INT32_MIN) stays
+      negative.
+    """
     responses.get(f"{WEB_UI_URL}/api/apps", body=load_fixture("apps.json"))
     # Sunshine sends 404 for apps that use the default image.
     responses.get(f"{WEB_UI_URL}/api/covers/0", status=404)
@@ -90,17 +103,7 @@ async def test_get_apps(responses: aiointercept, client: SunshineClient) -> None
     responses.get(f"{WEB_UI_URL}/api/covers/3", status=404)
     # Sunshine sends 400 when it cannot read the cover file.
     responses.get(f"{WEB_UI_URL}/api/covers/4", status=400)
-    assert await client.get_apps() == [
-        # The CRC32 of the name.
-        App(name="Desktop", id=958645192),
-        # The CRC32 of the name plus the SHA-256 hex digest of the cover.
-        App(name="Steam Big Picture", id=1017649814),
-        # The ID of "Desktop" is taken, so Sunshine adds the index to the hash input.
-        App(name="Desktop", id=840030895),
-        App(name="Moonlight", id=573029157),
-        # The CRC32 of this name is 0x80000000. abs(INT32_MIN) stays negative.
-        App(name="App 287 DnAK", id=-2147483648),
-    ]
+    assert await client.get_apps() == snapshot
 
 
 async def test_get_apps_cover_error(
@@ -111,6 +114,94 @@ async def test_get_apps_cover_error(
     responses.get(f"{WEB_UI_URL}/api/covers/0", status=500)
     with pytest.raises(SunshineError):
         await client.get_apps()
+
+
+COVER = b"\x89PNG\r\n\x1a\nfake"
+STEAM = App(
+    name="Steam Big Picture",
+    id=1017649814,
+    index=1,
+    has_cover=True,
+    id_uses_index=False,
+)
+
+
+@pytest.mark.parametrize(
+    "app",
+    [
+        pytest.param(STEAM, id="cover"),
+        pytest.param(
+            App(
+                name="Desktop",
+                id=666124989,
+                index=2,
+                has_cover=True,
+                id_uses_index=True,
+            ),
+            id="id_uses_index",
+        ),
+    ],
+)
+async def test_get_cover(
+    responses: aiointercept, client: SunshineClient, app: App
+) -> None:
+    """Test retrieving the cover of an app."""
+    responses.get(f"{WEB_UI_URL}/api/covers/{app.index}", body=COVER)
+    assert await client.get_cover(app) == COVER
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/covers/{app.index}",
+        METH_GET,
+        headers=HEADERS | {"Authorization": "Basic dXNlcjpwYXNz"},
+    )
+
+
+async def test_get_cover_default_image(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that an app with the default image has no cover."""
+    app = App(
+        name="Desktop", id=958645192, index=0, has_cover=False, id_uses_index=False
+    )
+    assert await client.get_cover(app) is None
+    responses.assert_not_called()
+
+
+async def test_get_cover_not_found(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that a 404 that matches the app ID returns no cover."""
+    app = App(
+        name="Desktop", id=958645192, index=0, has_cover=True, id_uses_index=False
+    )
+    responses.get(f"{WEB_UI_URL}/api/covers/0", status=404)
+    assert await client.get_cover(app) is None
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(200, b"\x89PNG\r\n\x1a\nother", id="other_cover"),
+        pytest.param(404, b"", id="cover_removed"),
+        pytest.param(400, b"", id="out_of_range"),
+    ],
+)
+async def test_get_cover_app_changed(
+    responses: aiointercept, client: SunshineClient, status: int, body: bytes
+) -> None:
+    """Test that a cover that does not match the app ID raises an error."""
+    responses.get(f"{WEB_UI_URL}/api/covers/1", status=status, body=body)
+    with pytest.raises(SunshineAppChangedError):
+        await client.get_cover(STEAM)
+
+
+async def test_get_cover_unexpected_status(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that an unexpected cover status raises a Sunshine error."""
+    responses.get(f"{WEB_UI_URL}/api/covers/1", status=500)
+    with pytest.raises(SunshineError) as exc_info:
+        await client.get_cover(STEAM)
+    assert not isinstance(exc_info.value, SunshineAppChangedError)
 
 
 async def test_close_app(responses: aiointercept, client: SunshineClient) -> None:
