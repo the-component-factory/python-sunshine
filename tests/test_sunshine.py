@@ -314,6 +314,26 @@ async def test_set_client_enabled_unknown_client(
         await client.set_client_enabled("unknown", enabled=False)
 
 
+async def test_unpair_client(responses: aiointercept, client: SunshineClient) -> None:
+    """Test removing a paired client."""
+    responses.post(f"{WEB_UI_URL}/api/clients/unpair", json={"status": True})
+    await client.unpair_client("6E3C3F47-8D5E-4C3B-9A1E-2F7D6B8C9A01")
+    responses.assert_called_once_with(
+        f"{WEB_UI_URL}/api/clients/unpair",
+        METH_POST,
+        json={"uuid": "6E3C3F47-8D5E-4C3B-9A1E-2F7D6B8C9A01"},
+    )
+
+
+async def test_unpair_client_unknown_client(
+    responses: aiointercept, client: SunshineClient
+) -> None:
+    """Test that an unknown client raises a Sunshine error."""
+    responses.post(f"{WEB_UI_URL}/api/clients/unpair", json={"status": False})
+    with pytest.raises(SunshineError):
+        await client.unpair_client("unknown")
+
+
 PAIRING_ID = "0123456789abcdef0123456789abcdef"
 
 

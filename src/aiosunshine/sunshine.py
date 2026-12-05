@@ -263,6 +263,16 @@ class SunshineClient:
             msg = f"Sunshine did not update client {uuid}"
             raise SunshineError(msg)
 
+    async def unpair_client(self, uuid: str) -> None:
+        """Remove a paired Moonlight client.
+
+        When the last client is removed, Sunshine closes the running app.
+        """
+        body = await self._web_request(METH_POST, "api/clients/unpair", {"uuid": uuid})
+        if not StatusResponse.from_json(body).status:
+            msg = f"Sunshine did not unpair client {uuid}"
+            raise SunshineError(msg)
+
     async def get_apps(self) -> list[App]:
         """Return the apps with the IDs that Sunshine reports in currentgame.
 
