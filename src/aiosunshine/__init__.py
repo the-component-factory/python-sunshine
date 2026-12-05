@@ -5,10 +5,11 @@ from .exceptions import (
     SunshineConnectionError,
     SunshineError,
 )
-from .models import PairedClient, ServerInfo, SystemInfo
+from .models import App, PairedClient, ServerInfo, SystemInfo
 from .sunshine import SunshineClient
 
 __all__ = [
+    "App",
     "PairedClient",
     "ServerInfo",
     "SunshineAuthenticationError",

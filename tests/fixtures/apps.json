@@ -1,0 +1,29 @@
+{
+  "env": {},
+  "apps": [
+    {
+      "name": "Desktop",
+      "image-path": "desktop.png"
+    },
+    {
+      "name": "Steam Big Picture",
+      "image-path": "steam.png",
+      "detached": ["steam://open/bigpicture"]
+    },
+    {
+      "name": "Desktop",
+      "image-path": "desktop.png"
+    },
+    {
+      "name": "Moonlight",
+      "image-path": "moonlight.jpg"
+    },
+    {
+      "name": "Unreadable",
+      "image-path": "/home/user/unreadable.png"
+    },
+    {
+      "name": "App 287 DnAK"
+    }
+  ]
+}
