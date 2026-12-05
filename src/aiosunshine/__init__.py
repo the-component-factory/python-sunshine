@@ -1,6 +1,7 @@
 """Asynchronous Python client for Sunshine."""
 
 from .exceptions import (
+    SunshineAppChangedError,
     SunshineAuthenticationError,
     SunshineConnectionError,
     SunshineError,
@@ -14,6 +15,7 @@ __all__ = [
     "PendingPairing",
     "Release",
     "ServerInfo",
+    "SunshineAppChangedError",
     "SunshineAuthenticationError",
     "SunshineClient",
     "SunshineConnectionError",

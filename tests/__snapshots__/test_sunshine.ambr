@@ -1,4 +1,43 @@
 # serializer version: 1
+# name: test_get_apps
+  list([
+    dict({
+      'has_cover': False,
+      'id': 958645192,
+      'id_uses_index': False,
+      'index': 0,
+      'name': 'Desktop',
+    }),
+    dict({
+      'has_cover': True,
+      'id': 1017649814,
+      'id_uses_index': False,
+      'index': 1,
+      'name': 'Steam Big Picture',
+    }),
+    dict({
+      'has_cover': False,
+      'id': 840030895,
+      'id_uses_index': True,
+      'index': 2,
+      'name': 'Desktop',
+    }),
+    dict({
+      'has_cover': False,
+      'id': 573029157,
+      'id_uses_index': False,
+      'index': 3,
+      'name': 'Moonlight',
+    }),
+    dict({
+      'has_cover': False,
+      'id': -2147483648,
+      'id_uses_index': False,
+      'index': 5,
+      'name': 'App 287 DnAK',
+    }),
+  ])
+# ---
 # name: test_get_latest_release
   dict({
     'notes': '''

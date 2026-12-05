@@ -17,6 +17,7 @@ from defusedxml import ElementTree
 from yarl import URL
 
 from aiosunshine.exceptions import (
+    SunshineAppChangedError,
     SunshineAuthenticationError,
     SunshineConnectionError,
     SunshineError,
@@ -185,27 +186,71 @@ class SunshineClient:
         apps: list[App] = []
         ids: set[int] = set()
         for index, config in enumerate(AppsResponse.from_json(body).apps):
-            to_hash = config.name
+            cover: bytes | None = None
             if config.image_path:
-                url = self.web_ui_url.joinpath(f"api/covers/{index}")
+                url = self._cover_url(index)
                 status, cover = await self._raw_request(METH_GET, url)
                 # 400 means that Sunshine could not read the file. Sunshine then
                 # hashes data that the client cannot get, so the ID is unknown.
                 if status == HTTPStatus.BAD_REQUEST:
                     continue
                 # 404 means that the app uses the default image.
-                if status != HTTPStatus.NOT_FOUND:
-                    if status >= HTTPStatus.BAD_REQUEST:
-                        msg = f"Unexpected status {status} from {url}"
-                        raise SunshineError(msg)
-                    to_hash += hashlib.sha256(cover).hexdigest()
+                if status == HTTPStatus.NOT_FOUND:
+                    cover = None
+                elif status >= HTTPStatus.BAD_REQUEST:
+                    msg = f"Unexpected status {status} from {url}"
+                    raise SunshineError(msg)
             # Sunshine adds the index only when an earlier app has the same ID.
-            app_id = _app_id(to_hash)
-            if app_id in ids:
-                app_id = _app_id(f"{to_hash}{index}")
+            app_id = _app_id(config.name, cover, index, id_uses_index=False)
+            if id_uses_index := app_id in ids:
+                app_id = _app_id(config.name, cover, index, id_uses_index=True)
             ids.add(app_id)
-            apps.append(App(name=config.name, id=app_id))
+            apps.append(
+                App(
+                    name=config.name,
+                    id=app_id,
+                    index=index,
+                    has_cover=cover is not None,
+                    id_uses_index=id_uses_index,
+                )
+            )
         return apps
+
+    async def get_cover(self, app: App) -> bytes | None:
+        """Return the PNG cover of an app, or None for the default image.
+
+        Sunshine finds the cover by the position of the app in its list. When
+        the user changes the apps, that position can point to another app.
+        This method computes the app ID again from the cover. If the ID does
+        not match, it raises SunshineAppChangedError. Then call get_apps again.
+        """
+        if not app.has_cover:
+            return None
+        url = self._cover_url(app.index)
+        status, body = await self._raw_request(METH_GET, url)
+        cover: bytes | None = body
+        # 400 means that the index is out of range or that Sunshine cannot read
+        # the file. In both cases get_apps no longer returns this app as it is.
+        if status == HTTPStatus.BAD_REQUEST:
+            msg = f"App {app.name} at index {app.index} changed"
+            raise SunshineAppChangedError(msg)
+        # 404 means that the app at this index uses the default image.
+        if status == HTTPStatus.NOT_FOUND:
+            cover = None
+        elif status >= HTTPStatus.BAD_REQUEST:
+            msg = f"Unexpected status {status} from {url}"
+            raise SunshineError(msg)
+        if (
+            _app_id(app.name, cover, app.index, id_uses_index=app.id_uses_index)
+            != app.id
+        ):
+            msg = f"App {app.name} at index {app.index} changed"
+            raise SunshineAppChangedError(msg)
+        return cover
+
+    def _cover_url(self, index: int) -> URL:
+        """Return the URL of the cover of the app at the index."""
+        return self.web_ui_url.joinpath(f"api/covers/{index}")
 
     async def get_pending_pairings(self) -> list[PendingPairing]:
         """Return the Moonlight pairing requests that wait for a PIN.
@@ -313,8 +358,13 @@ class SunshineClient:
         await self.close()
 
 
-def _app_id(to_hash: str) -> int:
-    """Return the app ID that Sunshine computes from the hash input."""
+def _app_id(name: str, cover: bytes | None, index: int, *, id_uses_index: bool) -> int:
+    """Return the app ID that Sunshine computes for an app."""
+    to_hash = name
+    if cover is not None:
+        to_hash += hashlib.sha256(cover).hexdigest()
+    if id_uses_index:
+        to_hash += str(index)
     value = zlib.crc32(to_hash.encode())
     if value >= 2**31:
         value -= 2**32
