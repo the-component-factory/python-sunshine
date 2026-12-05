@@ -51,7 +51,7 @@ def derive_key(salt: bytes, pin: str) -> bytes:
 def _ecb(key: bytes) -> Cipher[modes.ECB]:
     # The protocol requires AES-128-ECB without padding. All payloads are
     # whole blocks.
-    return Cipher(algorithms.AES128(key), modes.ECB())  # noqa: S305
+    return Cipher(algorithms.AES128(key), modes.ECB())  # noqa: S305 # NOSONAR
 
 
 def encrypt(key: bytes, data: bytes) -> bytes:
