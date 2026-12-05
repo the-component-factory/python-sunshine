@@ -13,6 +13,15 @@
     }),
   ])
 # ---
+# name: test_get_pending_pairings
+  list([
+    dict({
+      'address': '192.168.1.42',
+      'id': '0123456789abcdef0123456789abcdef',
+      'name': 'Steam Deck',
+    }),
+  ])
+# ---
 # name: test_get_server_info[idle]
   dict({
     'current_app_id': 0,

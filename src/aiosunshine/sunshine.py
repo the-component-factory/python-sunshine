@@ -12,7 +12,7 @@ from xml.etree.ElementTree import ParseError
 import zlib
 
 from aiohttp import ClientError, ClientSession, ServerDisconnectedError
-from aiohttp.hdrs import METH_GET, METH_POST
+from aiohttp.hdrs import METH_DELETE, METH_GET, METH_POST
 from defusedxml import ElementTree
 from yarl import URL
 
@@ -26,6 +26,8 @@ from aiosunshine.models import (
     AppsResponse,
     PairedClient,
     PairedClientsResponse,
+    PendingPairing,
+    PendingPairingsResponse,
     ServerInfo,
     StatusResponse,
     SystemInfo,
@@ -198,6 +200,40 @@ class SunshineClient:
             ids.add(app_id)
             apps.append(App(name=config.name, id=app_id))
         return apps
+
+    async def get_pending_pairings(self) -> list[PendingPairing]:
+        """Return the Moonlight pairing requests that wait for a PIN.
+
+        To pair, Moonlight shows a PIN and keeps its request open. Sunshine
+        lists the request here until the user enters the PIN with pair.
+        """
+        body = await self._web_request(METH_GET, "api/pin")
+        return PendingPairingsResponse.from_json(body).pairings
+
+    async def pair(self, pairing_id: str, pin: str, name: str) -> None:
+        """Complete a pending pairing with the PIN that Moonlight shows.
+
+        Sunshine keeps the request open while Moonlight completes the
+        handshake. A wrong PIN, a cancelled request or a timeout raises
+        SunshineError. Sunshine stores the client under the given name.
+        """
+        body = await self._web_request(
+            METH_POST,
+            "api/pin",
+            {"pairing_id": pairing_id, "pin": pin, "name": name},
+        )
+        if not StatusResponse.from_json(body).status:
+            msg = f"Sunshine did not pair request {pairing_id}"
+            raise SunshineError(msg)
+
+    async def cancel_pairing(self, pairing_id: str) -> None:
+        """Reject a pending pairing. Moonlight then shows that pairing failed."""
+        body = await self._web_request(
+            METH_DELETE, "api/pin", {"pairing_id": pairing_id}
+        )
+        if not StatusResponse.from_json(body).status:
+            msg = f"Sunshine did not cancel pairing request {pairing_id}"
+            raise SunshineError(msg)
 
     async def close_app(self) -> None:
         """Close the app that is streaming."""
